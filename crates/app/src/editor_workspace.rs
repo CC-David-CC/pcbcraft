@@ -160,6 +160,24 @@ impl EditorViews {
         self.active.schematic.text_edit.is_some() || self.rest.values().any(|view| view.schematic.text_edit.is_some())
     }
 
+    /// A document close or save must wait for unfinished input in any editor pane.
+    pub(super) fn account_unfinished(&self) -> bool {
+        std::iter::once(&self.active).chain(self.rest.values()).any(|view| {
+            view.schematic.text_edit.is_some()
+                || view.schematic.tool.is_some()
+                || view.schematic.clipboard.active()
+                || view.board.clipboard.active()
+                || view.board.movement.active()
+                || view.board.draft.is_some()
+                || view.board.placement.is_some()
+                || view.board.reference_drag.is_some()
+                || view.board.drawing.tool.is_some()
+                || view.board.zones.tool.is_some()
+                || view.board.tracks.tool
+                || view.board.tracks.via_tool
+        })
+    }
+
     /// Visit every view, including hidden panes, for shared-project invalidation and preferences.
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut EditorView> {
         std::iter::once(&mut self.active).chain(self.rest.values_mut())

@@ -41,6 +41,16 @@ const SHOWN_NAME: usize = 40;
 impl PcbApp {
     /// Carry out `then` at once when nothing unsaved would be lost, otherwise ask first.
     pub(crate) fn unless_unsaved(&mut self, then: Then, ctx: &egui::Context) {
+        let account = match then {
+            Then::New | Then::NewBoard => Some(crate::AccountAction::New),
+            Then::Open => Some(crate::AccountAction::Open),
+            Then::Close => Some(crate::AccountAction::Close),
+            #[cfg(not(target_arch = "wasm32"))]
+            Then::OpenRecent(_) => None,
+        };
+        if account.is_some_and(|a| self.account_request(a)) {
+            return;
+        }
         if self.files.dirty(&self.session) {
             self.dialog = Dialog::SaveChanges(then);
         } else {

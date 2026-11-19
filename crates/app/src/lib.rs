@@ -97,6 +97,9 @@ use pcbcraft_engine::{
 };
 use serde_json::{Value, json};
 
+pub mod account;
+use account::{AccountAction, AccountDocument};
+
 pub use editor_windows::APP_TITLE;
 pub use preferences::{Navigation, Preferences, ScrollAction, ThemeChoice, ZoomAround};
 use project_files::SaveFormat;
@@ -299,6 +302,7 @@ pub struct PcbApp {
     #[cfg(not(target_arch = "wasm32"))]
     assistant: assistant::Assistant,
     session: Session,
+    account: Option<AccountDocument>,
     library_editors: library_editors::Editors,
     pending_part_navigation: Option<u64>,
     part_updates: Vec<part_documents::DependencyUpdate>,
@@ -427,29 +431,40 @@ impl PcbApp {
     /// Restoring history does not read project files.
     /// Successful New/Open actions enter the workspace; cancelling them leaves Home visible.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::from_storage(cc, cc.storage)
+    }
+
+    /// Construct a WebOS window with no standalone localStorage state.
+    pub fn new_account(cc: &eframe::CreationContext<'_>, start: account::AccountStart) -> Self {
+        let mut app = Self::from_storage(cc, None);
+        start.install(&mut app);
+        app
+    }
+
+    fn from_storage(cc: &eframe::CreationContext<'_>, storage: Option<&dyn eframe::Storage>) -> Self {
         // Home uses custom fonts on its first frame; installing during that frame is too late.
         pcbcraft_chrome::install(&cc.egui_ctx);
-        let preferences = cc.storage.and_then(|s| s.get_string(PREFERENCES_KEY)).map(|text| Preferences::parse(&text)).unwrap_or_default();
+        let preferences = storage.and_then(|s| s.get_string(PREFERENCES_KEY)).map(|text| Preferences::parse(&text)).unwrap_or_default();
         let mut views = EditorViews::default();
         views.set_grid_defaults(preferences.schematic_grid_nm, preferences.board_grid_nm);
         Self {
-            library_sources: native_sources::Sources::restore(cc.storage.and_then(|s| s.get_string(native_sources::STORAGE_KEY))),
+            library_sources: native_sources::Sources::restore(storage.and_then(|s| s.get_string(native_sources::STORAGE_KEY))),
             home: true,
             properties_open: true,
-            arrangements: arrangements::Arrangements::from_storage(cc.storage.and_then(|storage| storage.get_string(arrangements::STORAGE_KEY))),
+            arrangements: arrangements::Arrangements::from_storage(storage.and_then(|storage| storage.get_string(arrangements::STORAGE_KEY))),
             preferences,
-            library_preferences: placement_filters::Settings::parse(cc.storage.and_then(|s| s.get_string(placement_filters::STORAGE_KEY))),
+            library_preferences: placement_filters::Settings::parse(storage.and_then(|s| s.get_string(placement_filters::STORAGE_KEY))),
             board_appearance: board_appearance::Appearance::from_storage(
-                cc.storage.and_then(|storage| storage.get_string(board_appearance::STORAGE_KEY)),
+                storage.and_then(|storage| storage.get_string(board_appearance::STORAGE_KEY)),
             ),
-            routing_presets: board_presets::Presets::from_storage(cc.storage.and_then(|storage| storage.get_string(board_presets::STORAGE_KEY))),
+            routing_presets: board_presets::Presets::from_storage(storage.and_then(|storage| storage.get_string(board_presets::STORAGE_KEY))),
             views,
             #[cfg(not(target_arch = "wasm32"))]
-            files: project_files::ProjectFiles::with_recent(cc.storage.and_then(|storage| storage.get_string(RECENT_PROJECTS_KEY)).as_deref()),
+            files: project_files::ProjectFiles::with_recent(storage.and_then(|storage| storage.get_string(RECENT_PROJECTS_KEY)).as_deref()),
             #[cfg(not(target_arch = "wasm32"))]
             assistant: assistant::Assistant::from_setting(
-                cc.storage.and_then(|s| s.get_string(ASSISTANT_LAYOUT_KEY)).as_deref(),
-                cc.storage.and_then(|s| s.get_string(ASSISTANT_SETTINGS_KEY)).as_deref(),
+                storage.and_then(|s| s.get_string(ASSISTANT_LAYOUT_KEY)).as_deref(),
+                storage.and_then(|s| s.get_string(ASSISTANT_SETTINGS_KEY)).as_deref(),
             ),
             ..Self::default()
         }
@@ -594,6 +609,9 @@ impl PcbApp {
 
     /// Start a save or download for the current snapshot and report setup failures.
     fn save_project_file(&mut self, encoding: Option<SaveFormat>, ctx: &egui::Context) {
+        if self.account_request(if encoding.is_some() { AccountAction::SaveAs } else { AccountAction::Save }) {
+            return;
+        }
         self.message = self.files.save(&self.session, encoding, ctx).err();
         self.file_notice = None;
     }
@@ -611,19 +629,19 @@ impl PcbApp {
     /// Download, while desktop Save As opens the encoding chooser. Preferences and Keyboard
     /// Shortcuts sit above Quit, as in SolidCraft.
     fn file_menu(&mut self, ui: &mut Ui) {
-        let new_shortcut = if IN_BROWSER { String::new() } else { ui.ctx().format_shortcut(&COMMAND_N) };
+        let new_shortcut = if IN_BROWSER && self.account.is_none() { String::new() } else { ui.ctx().format_shortcut(&COMMAND_N) };
         if self.command_row(ui, "project.new", "", &new_shortcut, MenuIcon::New) {
             self.new_project(ui.ctx());
         }
         let file_ready = !self.files.busy();
-        let open_shortcut = if IN_BROWSER { String::new() } else { ui.ctx().format_shortcut(&COMMAND_O) };
+        let open_shortcut = if IN_BROWSER && self.account.is_none() { String::new() } else { ui.ctx().format_shortcut(&COMMAND_O) };
         if MenuItem::new("Open…").icon(MenuIcon::Open).shortcut(&open_shortcut).enabled(file_ready).show(ui) {
             self.open_project_file(ui.ctx());
         }
 
         menu::separator(ui);
         let can_save = self.can_save_project();
-        if IN_BROWSER {
+        if IN_BROWSER && self.account.is_none() {
             if MenuItem::new("Download Project…").icon(MenuIcon::Download).enabled(can_save).show(ui) {
                 self.primary_save(ui.ctx());
             }
@@ -634,7 +652,9 @@ impl PcbApp {
             }
             let save_as_shortcut = ui.ctx().format_shortcut(&SAVE_AS);
             if MenuItem::new("Save As…").icon(MenuIcon::Save).shortcut(&save_as_shortcut).enabled(can_save).show(ui) {
-                self.dialog = Dialog::SaveEncoding;
+                if !self.account_request(AccountAction::SaveAs) {
+                    self.dialog = Dialog::SaveEncoding;
+                }
             }
         }
 
@@ -659,7 +679,11 @@ impl PcbApp {
         if MenuItem::new("Keyboard Shortcuts…").icon(MenuIcon::Keyboard).show(ui) {
             self.dialog = Dialog::Preferences(preferences::PreferencesWindow::at_shortcuts(self.preferences));
         }
-        if !IN_BROWSER {
+        if self.account.is_some() {
+            if MenuItem::new("Close Project").icon(MenuIcon::Close).show(ui) {
+                self.account_request(AccountAction::Close);
+            }
+        } else if !IN_BROWSER {
             let quit_shortcut = ui.ctx().format_shortcut(&COMMAND_Q);
             if MenuItem::new("Quit").icon(MenuIcon::Close).shortcut(&quit_shortcut).show(ui) {
                 self.request_project_close(ui.ctx());
@@ -841,6 +865,9 @@ impl PcbApp {
 
     /// Save the current desktop file or choose the encoding for a browser download.
     fn primary_save(&mut self, ctx: &egui::Context) {
+        if self.account_request(AccountAction::Save) {
+            return;
+        }
         if IN_BROWSER {
             self.dialog = Dialog::SaveEncoding;
         } else {
@@ -853,7 +880,10 @@ impl PcbApp {
     /// The version and bug report are shown when the app bar has space, and About from 380 points.
     /// Disabling application actions leaves the integrated native window controls available.
     fn app_bar(&mut self, ui: &mut Ui, actions_enabled: bool) {
-        let project = self.session.project().map(|project| (project.name.clone(), self.files.dirty(&self.session)));
+        let project = self
+            .session
+            .project()
+            .map(|project| (project.name.clone(), if self.account.is_some() { self.account_dirty() } else { self.files.dirty(&self.session) }));
         let title = project.as_ref().map(|(name, dirty)| (name.as_str(), *dirty));
         let mut picked = Utilities::default();
         let mut home = false;
@@ -866,7 +896,7 @@ impl PcbApp {
             |ui| home = menu::quick_action(ui, MenuIcon::Home, "Home", "", true).clicked(),
             |ui| {
                 menu::file(ui, |ui| self.file_menu(ui));
-                let (save_icon, save_label, save_key) = if IN_BROWSER {
+                let (save_icon, save_label, save_key) = if IN_BROWSER && self.account.is_none() {
                     (MenuIcon::Download, "Download Project", String::new())
                 } else {
                     (MenuIcon::Save, "Save Project", ui.ctx().format_shortcut(&COMMAND_S))
@@ -2205,14 +2235,16 @@ impl PcbApp {
         if pressed(&SWITCH_UNITS) {
             self.preferences.units = self.preferences.units.toggled();
         }
-        if !IN_BROWSER {
+        if !IN_BROWSER || self.account.is_some() {
             if !self.files.busy() {
                 if pressed(&COMMAND_O) {
                     self.open_project_file(ctx);
                 }
                 if self.session.project().is_some() {
                     if pressed(&SAVE_AS) {
-                        self.dialog = Dialog::SaveEncoding;
+                        if !self.account_request(AccountAction::SaveAs) {
+                            self.dialog = Dialog::SaveEncoding;
+                        }
                     } else if pressed(&COMMAND_S) {
                         self.save_project_file(None, ctx);
                     }
@@ -2334,7 +2366,9 @@ impl PcbApp {
                 if let Some(encoding) = selected {
                     self.save_project_file(Some(encoding), ctx);
                 } else if !(closing || cancel) {
-                    self.dialog = Dialog::SaveEncoding;
+                    if !self.account_request(AccountAction::SaveAs) {
+                        self.dialog = Dialog::SaveEncoding;
+                    }
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -2536,7 +2570,9 @@ impl PcbApp {
         }
         self.finish_waiting(&ctx);
         #[cfg(target_arch = "wasm32")]
-        self.warn_before_leaving();
+        if self.account.is_none() {
+            self.warn_before_leaving();
+        }
         self.views.sync(&self.session);
         self.sync_arrangements(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2818,6 +2854,9 @@ impl eframe::App for PcbApp {
 
     /// Persist presentation state and desktop history; unsupported arrangement records stay intact.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.account.is_some() {
+            return;
+        }
         storage.set_string(native_sources::STORAGE_KEY, self.library_sources.storage_text());
         self.checkpoint_arrangements();
         if let Some(text) = self.arrangements.storage_text() {

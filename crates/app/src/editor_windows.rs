@@ -382,6 +382,9 @@ impl PcbApp {
 
     /// Mark explicit Quit separately from window Close, then wake the shared project-close handler.
     pub(super) fn request_project_close(&mut self, ctx: &Context) {
+        if self.account_request(crate::AccountAction::Close) {
+            return;
+        }
         if !IN_BROWSER {
             self.windows.quit_requested = true;
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);

@@ -1780,3 +1780,5 @@ rings using the shared accent ink. Pad inspection reuses the existing copper
 emphasis and physical shape painter. Pad hit testing reuses the exact copper
 contours already used by connectivity; no external implementation, artwork,
 dependency or native format was introduced.
+
+The WebOS account transport in `apps/pcbcraft-web/src/account_port.rs` and its message lifecycle in `account.rs` are adapted from the MIT/Apache-2.0 WebOS SolidCraft integration at commit `030b30262ede`. PCBCraft supplies the project session, command handling, and archive codec.
