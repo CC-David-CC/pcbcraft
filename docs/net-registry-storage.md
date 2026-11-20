@@ -16,14 +16,17 @@ another feature requires a newer envelope. [Class bindings](net-class-assignment
 select project/21 and board-owned instances/3 in the same registry home when
 numbered names are absent. Net-owned generated numbers select **project/23** and
 board-owned **instances/4** instead, with optional class catalogs, assignments and
-no-connect intent in that envelope. Every record stored under project/23 has a positive
+no-connect intent in that envelope. Active [designator locks](native-project-storage.md#designator-locks)
+select project/51 instead, retaining the content-selected instance header,
+including instances/5 or /7 for part-group memberships, or instances/8 when pairs
+are present. Every record stored under project/23 has a positive
 `generated_number`; duplicate numbers, explicit nulls, missing numbers and use
 under older headers are rejected. Project/24 carries the same records beside
 [part groups](part-groups.md), with generated numbers optional: a
 registry there numbers every record under the same rules or numbers none.
-Board-owned expanded memberships select instances/5; dense memberships use
-project/39 and instances/7 with the same optional net-registry records and a
-compact UUID dictionary. A part-group catalog without
+Without pairs, board-owned expanded memberships select instances/5 and compact
+memberships select instances/7. Compact memberships use project/39 if no other
+content requires a higher project format. A part-group catalog without
 memberships keeps the instance header the other records need, such as
 instances/4 for a numbered registry. Active, ambiguous and retired records reserve
 their numbers, which are never inferred from component references.
@@ -53,6 +56,44 @@ Lineage contains a source capture, a nullable persistent source UUID and one
 typed source anchor. A null UUID identifies a meaningful derived source in that
 capture. Captures identify the original bundle; they do not embed it or claim
 that historical endpoints can be resolved from the current project alone.
+
+## Differential pair records
+
+The native registry can retain explicit differential intent for
+[#306](https://github.com/tangency-labs/pcbcraft/issues/306). A nonempty `pairs`
+array follows `records` in the existing instance home. Each object has an
+independent `id` UUID, persistent net UUIDs `positive` and `negative`, and a
+`name`. Member UUIDs must differ and belong to this registry; a net can belong
+to at most one pair. Pair IDs are non-nil, distinct from net IDs, and stored in
+strictly ascending UUID order. Polarity is explicit, never inferred from a name.
+Names are nonempty, trimmed, control-free text of at most 200 Unicode characters.
+
+Omitted `state` means active intent. The reader accepts `{"kind":"active"}`
+and the writer omits it. `{"kind":"needs_review","reason":"Member endpoints require review"}`
+retains review context, with the same text bounds as `name`. Unknown fields and
+states, explicit nulls and missing required fields are refused. Active intent
+is not an electrical or routing qualification. A member may become retired or
+ambiguous; the stored relationship keeps that exact UUID and does not follow
+successors or set a review state automatically.
+
+A nonempty pair list selects project/45 unless an active designator lock selects
+project/51. Board-owned pairs use instances/8 in either case. Project/45 and
+instances/8 require pairs; project/51 permits them but does not require them.
+An empty or null `pairs` field is invalid, not an alias for omission. Both project formats allow
+both fully numbered and fully unnumbered registries, but not a mixture. Existing
+class catalogs and bindings, parameters, no-connect intent, part groups and
+assembly profiles keep their existing validation rules. Either expanded or
+compact memberships can follow the registry; the field name selects which
+encoding instances/8 contains. Removing the last pair restores the envelope
+required by the remaining records. No sheet, board or `.pc` container version
+changes.
+
+At most 2,048 pairs fit alongside 4,096 net records. Pair content counts toward
+the registry's existing 8 MiB serialized limit. Incremental writing charges one
+record per pair, and history snapshots share the pair list and individual values.
+Read-only registry inspection includes `pairs` only when present. There is no
+pair authoring command, editor, class, inference, reconciliation or router in
+this storage change.
 
 ## Transactions and reconciliation
 
@@ -117,5 +158,7 @@ terminals, stale revisions, zero-board saves, first-board scope transfer and
 journal interruption. Non-anchor wire edits leave instance bytes unchanged,
 and board-baseline acceptance does not promote unnamed networks. Promotion alone
 leaves the accepted baseline unchanged and its connectivity update a no-op.
-Persistent class assignments use this registry's identity and reconciliation;
-relationship constraints, repeated circuit instances and zones remain separate.
+Pair regressions cover both storage homes, packed and split round trips,
+older-header refusal, invalid record shapes and references, history sharing,
+first-board transfer and retention when a member retires. Pair authoring and
+physical consumers remain separate.

@@ -36,6 +36,8 @@ pub const LIST: &str = "library.list_sources";
 pub const SEARCH: &str = "library.search";
 /// Inspect later loaded revisions without changing project pins or history.
 pub const AVAILABLE_REVISIONS: &str = "library.available_revisions";
+/// Read-only pad geometry and endpoint preview for one placed part instance.
+pub const PREVIEW_FOOTPRINT_REVISION: &str = "library.preview_footprint_revision";
 /// Resolve a part's exact dependencies and validate its typed values and complete package maps.
 pub const RESOLVE_PART: &str = "library.resolve_part";
 /// Normalize typed quantity input into the canonical base-unit representation.
@@ -44,6 +46,8 @@ pub const PARSE_QUANTITY: &str = "library.parse_quantity";
 pub const PREPARE_PART_PUBLICATION: &str = "library.prepare_part_publication";
 /// Prepare drawing documents through the same durable host boundary.
 pub const PREPARE_PUBLICATION: &str = "library.prepare_publication";
+/// Validate an explicit draft pin remap and inspect current placed nets without changing a project.
+pub const PREVIEW_PIN_REMAP: &str = "library.preview_pin_remap";
 
 /// Accept missing legacy attribution only when every definition field otherwise matches.
 /// Complete source definitions still compare their full content, including provenance.
@@ -76,7 +80,22 @@ const SOURCE: Param = Param {
     required: true,
     kind: ParamKind::LibrarySource,
 };
-pub(crate) const COMMANDS: [Command; 9] = [
+pub(crate) const COMMANDS: [Command; 11] = [
+    Command {
+        id: PREVIEW_PIN_REMAP,
+        title: "Preview symbol pin remap",
+        summary: "Prepare an explicit simultaneous draft remap and report current placed nets and native part maps. No save, project edit or history step.",
+        params: &[
+            Param { name: "item", summary: "Captured native authoring envelope", required: true, kind: ParamKind::AuthoringItem },
+            Param { name: "pins", summary: "Explicit unit/object to new terminal correspondences", required: true, kind: ParamKind::PinRemaps },
+            Param {
+                name: "base_revision",
+                summary: "Canonical decimal published revision string; omit for an unassociated draft",
+                required: false,
+                kind: ParamKind::RemapBaseRevision,
+            },
+        ],
+    },
     Command {
         id: PREPARE_PUBLICATION,
         title: "Prepare library publication",
@@ -175,6 +194,16 @@ pub(crate) const COMMANDS: [Command; 9] = [
         title: "List available library revisions",
         summary: "Compare existing project instances with loaded native revisions. No adoption or network access; availability is not compatibility.",
         params: &[],
+    },
+    Command {
+        id: PREVIEW_FOOTPRINT_REVISION,
+        title: "Preview footprint revision",
+        summary: "Compare a placed footprint with its latest available library revision without editing the board or resolving pad maps.",
+        params: &[
+            Param { name: "board", summary: "Explicit physical board ID", required: true, kind: ParamKind::BoardId },
+            Param { name: "part_instance", summary: "Part instance ID from library.available_revisions", required: true, kind: ParamKind::Text },
+            Param { name: "pad", summary: "Limit the preview to this exact pad number", required: false, kind: ParamKind::Text },
+        ],
     },
     Command {
         id: PARSE_QUANTITY,
@@ -1006,6 +1035,21 @@ impl Session {
         let command = crate::command(id).ok_or_else(|| CommandError::Unknown(id.into()))?;
         crate::check_params(command, params)?;
         match id {
+            PREVIEW_PIN_REMAP => {
+                let fail = CommandError::InvalidParams;
+                let item = crate::authoring::Item::decode(&serde_json::to_vec(&params["item"]).map_err(|e| fail(e.to_string()))?).map_err(fail)?;
+                let pins = crate::authoring::remap::decode(&params["pins"]).map_err(fail)?;
+                let source_revision = params
+                    .get("base_revision")
+                    .map(|value| {
+                        crate::authoring::remap::Scalar::BaseRevision
+                            .parse(value)
+                            .and_then(|revision| u32::try_from(revision).map_err(|error| error.to_string()))
+                    })
+                    .transpose()
+                    .map_err(fail)?;
+                crate::authoring::remap::preview(&item, &pins, source_revision, self.project(), Some(self.libraries())).map_err(fail)
+            }
             PREPARE_PART_PUBLICATION => {
                 let fail = CommandError::InvalidParams;
                 let record: crate::part_authoring::Record = serde_json::from_value(params["record"].clone()).map_err(|e| fail(e.to_string()))?;
@@ -1082,6 +1126,10 @@ impl Session {
             AVAILABLE_REVISIONS => {
                 let project = self.project.as_ref().ok_or_else(|| CommandError::Unavailable("no project is open".into()))?;
                 updates::inspect(project, &self.libraries, self.revision()).map_err(CommandError::InvalidParams)
+            }
+            PREVIEW_FOOTPRINT_REVISION => {
+                let project = self.project.as_ref().ok_or_else(|| CommandError::Unavailable("no project is open".into()))?;
+                updates::preview_footprint(project, &self.libraries, self.revision(), params)
             }
             PARSE_QUANTITY => {
                 let quantity: super::parts::Quantity =

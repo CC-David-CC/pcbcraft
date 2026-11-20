@@ -1,7 +1,7 @@
 //! The live editor's MCP adapter. Document commands run on the editor's own session, sharing
 //! its undo history; window commands run through the editor's own handlers.
 
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use craft_control::loopback::{Connection, Token};
 use pcbcraft_engine::{
@@ -24,8 +24,35 @@ pub const MAX_WAIT: Duration = Duration::from_secs(900);
 const MAX_TOKEN_FILE: u64 = 4096;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_REPLY_BYTES: usize = 16 << 20;
 const VERSIONED_EXECUTE: &str = "engine.execute_versioned";
+
+/// Existing live JSON success-frame bound, including the result wrapper and excluding LF.
+/// Hosts may preflight the same transport contract before publishing transient review authority.
+pub const MAX_REPLY_BYTES: usize = 16 << 20;
+
+/// Check the complete success frame against the receiving client's existing byte limit.
+/// Serialization stops at the limit without retaining a second encoded copy. This bounds
+/// transport bytes, not the memory or work used to prepare the supplied inspection value.
+pub fn check_reply_size(result: &Value) -> Result<(), String> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        /// Count each encoded chunk, refusing before it crosses the remaining byte budget.
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.0 {
+                return Err(std::io::Error::other("live reply byte limit exceeded"));
+            }
+            self.0 -= bytes.len();
+            Ok(bytes.len())
+        }
+        /// Counting has no buffered output to flush.
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // Request::answer wraps the result; craft_control::read_frame excludes the framing newline.
+    let mut budget = Budget(MAX_REPLY_BYTES - b"{\"result\":".len() - b"}".len());
+    serde_json::to_writer(&mut budget, result).map_err(|error| format!("Live editor reply exceeds the reply byte limit: {error}"))
+}
 
 /// MCP backend for an explicitly selected local desktop editor.
 pub struct Remote {
@@ -201,7 +228,8 @@ fn check_window_version(editor: &dyn Editor, id: &str, stated: &Value) -> Result
 /// Document/presentation commands obey the editor's refusal; UI automation uses its own input
 /// lifecycle and returns query data or a queue ticket. Other window commands answer with editor
 /// inspection (or only the unchanged revision when `inspect` is false); document commands answer
-/// as in a headless session.
+/// as in a headless session. A symbol-field preview that exceeds the live reply limit
+/// returns a tool error without applying the edit.
 pub fn call_editor(editor: &mut dyn Editor, request: &Value) -> Result<Value, Failure> {
     let method = request["method"].as_str().ok_or_else(|| Failure::new(ErrorCode::InvalidRequest, "missing control method"))?;
     let params = &request["params"];
@@ -226,12 +254,131 @@ pub fn call_editor(editor: &mut dyn Editor, request: &Value) -> Result<Value, Fa
                 return Err(Failure::new(ErrorCode::Unavailable, reason));
             }
             if !is_window_command(id) {
-                return call_session(editor.session(), method, params);
+                let result = call_session(editor.session(), method, params)?;
+                // This dry run cannot publish an edit. Refuse an oversized reply before the
+                // host writes its frame, rather than truncating the proposed documents.
+                if id == pcbcraft_engine::SET_SYMBOL_FIELDS
+                    && params["params"]["dry_run"].as_bool() == Some(true)
+                    && check_reply_size(&result).is_err()
+                {
+                    return Err(Failure::new(
+                        ErrorCode::CapExceeded,
+                        "The symbol-field preview exceeds the 16 MiB live reply limit; no edit was applied.",
+                    ));
+                }
+                return match id {
+                    pcbcraft_engine::netlist::EXPORT_BOARD_NETLIST => board_netlist_reply(result),
+                    pcbcraft_engine::netlist::COMPARE_NETLIST => comparison_netlist_reply(result),
+                    _ => Ok(result),
+                };
             }
             check_window_version(editor, id, &params["version"])?;
             editor.run_window_command(id, &params["params"])?;
             if params["inspect"].as_bool() == Some(false) { Ok(json!({"revision": editor.session().revision()})) } else { Ok(editor.inspect()) }
         }
         _ => Err(Failure::new(ErrorCode::InvalidRequest, format!("Unknown live control method `{method}`"))),
+    }
+}
+
+/// Cap the live board export and retain its headless export and dry-run guidance.
+fn board_netlist_reply(result: Value) -> Result<Value, Failure> {
+    bounded_netlist_reply(
+        result,
+        "Board netlist reply exceeds the live editor's 16 MiB limit. Save the project and run pcb.export_netlist in a headless session for the full export, or use dry_run for findings only.",
+    )
+}
+
+/// Cap the live comparison reply using the same budget as a board export.
+fn comparison_netlist_reply(result: Value) -> Result<Value, Failure> {
+    bounded_netlist_reply(result, "Netlist comparison reply exceeds the live editor's 16 MiB limit.")
+}
+
+/// Measure the escaped payload including its `result` envelope, without allocating another
+/// buffer. The framing newline is not counted by `Connection::receive`. An oversized reply
+/// fails with `unavailable` and the caller's message.
+fn bounded_netlist_reply(result: Value, too_large: &str) -> Result<Value, Failure> {
+    struct ReplyBudget(usize);
+
+    impl io::Write for ReplyBudget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| io::Error::other("reply exceeds the live limit"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    serde_json::to_writer(ReplyBudget(MAX_REPLY_BYTES - b"{\"result\":}".len()), &result)
+        .map_err(|_| Failure::new(ErrorCode::Unavailable, too_large))?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Live exports fit at the escaped reply limit and refuse one byte beyond it.
+    #[test]
+    fn live_board_netlist_reply_counts_escaping_and_envelope() {
+        let report = |contents: String| json!({"revision":7,"netlist":{"files":[{"name":"netlist.json","contents":contents}],"findings":[]}});
+        let overhead = serde_json::to_vec(&json!({"result":report(String::new())})).unwrap().len();
+        let length = MAX_REPLY_BYTES - overhead;
+        // CR, newline, quote and backslash each take two bytes on the wire.
+        let text = ["\r\n\"\\".repeat(length / 8), "x".repeat(length % 8)].concat();
+        assert!(text.len() < MAX_REPLY_BYTES);
+        let fits = board_netlist_reply(report(text.clone())).unwrap();
+        assert_eq!(serde_json::to_vec(&json!({"result":fits})).unwrap().len(), MAX_REPLY_BYTES);
+        let refused = board_netlist_reply(report(text + "x")).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::Unavailable.as_str());
+        assert!(refused.message().contains("16 MiB") && refused.message().contains("headless"), "{refused}");
+        let dry = json!({"revision":7,"netlist":{"files":[{"name":"netlist.json"}],"findings":[]}});
+        assert_eq!(board_netlist_reply(dry.clone()).unwrap(), dry);
+    }
+
+    /// Compare replies use the same escaped frame budget but have their own diagnostic.
+    #[test]
+    fn live_netlist_comparison_reply_has_its_own_size_error() {
+        let small = json!({"revision":7,"comparison":{"matches":true}});
+        assert_eq!(comparison_netlist_reply(small.clone()).unwrap(), small);
+        let large = json!({"comparison":{"notes":[{"message":"\"".repeat(MAX_REPLY_BYTES / 2)}]}});
+        let error = comparison_netlist_reply(large).unwrap_err();
+        assert_eq!(
+            error.to_json(),
+            json!({"code":"unavailable","message":"Netlist comparison reply exceeds the live editor's 16 MiB limit.","details":{}})
+        );
+    }
+}
+
+#[cfg(test)]
+mod reply_size_tests {
+    use super::*;
+
+    /// Match the actual frame reader's success-wrapper budget, accepting the last JSON byte
+    /// and refusing the next. UTF-8 characters and JSON escapes count as their encoded bytes.
+    #[test]
+    fn reply_budget_matches_the_complete_transport_frame() {
+        let overhead = serde_json::to_vec(&json!({"result":""})).unwrap().len();
+        for (extra, accepted) in [(0, true), (1, false)] {
+            let result = json!("x".repeat(MAX_REPLY_BYTES - overhead + extra));
+            let mut frame = serde_json::to_vec(&json!({"result":result})).unwrap();
+            assert_eq!(frame.len() <= MAX_REPLY_BYTES, accepted);
+            if accepted {
+                check_reply_size(&result).unwrap();
+            } else {
+                assert!(check_reply_size(&result).unwrap_err().contains("reply byte limit"));
+            }
+            frame.push(b'\n');
+            let parsed = craft_control::read_frame(&mut std::io::Cursor::new(frame), MAX_REPLY_BYTES).unwrap();
+            if accepted {
+                assert!(matches!(parsed, Some(craft_control::Frame::Message(_))));
+            } else {
+                assert!(matches!(parsed, Some(craft_control::Frame::Oversized)));
+            }
+        }
+        let result = json!("\"界\n".repeat(MAX_REPLY_BYTES / 4));
+        assert!(serde_json::to_vec(&json!({"result":result})).unwrap().len() > MAX_REPLY_BYTES);
+        assert!(check_reply_size(&result).unwrap_err().contains("reply byte limit"));
     }
 }

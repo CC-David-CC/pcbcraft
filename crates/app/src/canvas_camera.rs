@@ -58,6 +58,9 @@ pub(crate) struct Camera {
     wheel_zoom: Option<WheelZoom>,
     navigation_frame: Option<(egui::ViewportId, u64)>,
     schematic_rect: Option<Rect>,
+    /// Last painted canvas of any kind: schematic, board or definition.
+    #[cfg(not(target_arch = "wasm32"))]
+    painted_rect: Option<Rect>,
     #[cfg(feature = "performance-harness")]
     pub(super) performance_rect: Option<Rect>,
     offset: Vec2,
@@ -81,6 +84,8 @@ impl Default for Camera {
             wheel_zoom: None,
             navigation_frame: None,
             schematic_rect: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            painted_rect: None,
             #[cfg(feature = "performance-harness")]
             performance_rect: None,
             offset: Vec2::ZERO,
@@ -104,6 +109,19 @@ impl Camera {
     /// This disposable rectangle never enters saved camera state or document identity.
     pub(crate) fn schematic_rect(&self) -> Option<Rect> {
         self.schematic_rect
+    }
+
+    /// Last painted canvas bounds for any workspace, which `screen` maps model points into.
+    /// Like `schematic_rect`, this disposable rectangle is never saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn painted_rect(&self) -> Option<Rect> {
+        self.painted_rect
+    }
+
+    /// Whether the next paint still needs to apply a Fit or a deferred center request.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn navigation_pending(&self) -> bool {
+        self.fit_requested || self.center_requested.is_some()
     }
 
     /// Capture world-space navigation independently of pane size and transient fit requests.
@@ -335,6 +353,11 @@ impl Camera {
         if std::mem::take(&mut self.fit_requested) {
             self.fit(project, rect);
         }
+        // After Fit, which resets the camera.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.painted_rect = Some(rect);
+        }
         self.interact(response, rect, enabled, navigation);
     }
 
@@ -373,6 +396,11 @@ impl Camera {
                 self.offset = self.uncovered_center();
             }
         }
+        // After Fit, which resets the camera.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.painted_rect = Some(rect);
+        }
         self.interact(response, rect, enabled, navigation);
     }
 
@@ -394,6 +422,11 @@ impl Camera {
             let bounds =
                 points.fold(Rect::NOTHING, |bounds, point| bounds.union(Rect::from_pos((self.screen(point, rect) - rect.center()).to_pos2())));
             self.fit_bounds(bounds, rect, MAX_ZOOM);
+        }
+        // After Fit, which resets the camera.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.painted_rect = Some(rect);
         }
         self.interact(response, rect, enabled, navigation);
     }
@@ -601,16 +634,22 @@ fn wheel(events: &[Event], viewport_height: f32, navigation: Navigation) -> Whee
     out
 }
 
-/// Fit/reveal includes real copper and technical extents; legacy footprints retain their centers.
+/// Fit/reveal includes real copper, mechanical openings and technical extents.
 fn board_extent(footprint: pcbcraft_engine::board::view::FootprintView<'_>) -> impl Iterator<Item = Point> {
-    footprint.pads.into_iter().flat_map(|pad| std::iter::once(pad.center).chain(pad.copper.into_iter().flatten())).chain(
-        footprint.graphics.into_iter().flat_map(|g| {
+    footprint
+        .pads
+        .into_iter()
+        .flat_map(|pad| std::iter::once(pad.center).chain(pad.copper.into_iter().flatten()))
+        .chain(footprint.graphics.into_iter().flat_map(|g| {
             let half = (g.stroke_nm.unwrap_or(0) + 1) / 2;
-            g.points
-                .into_iter()
-                .flat_map(move |p| [Point { x_nm: p.x_nm - half, y_nm: p.y_nm - half }, Point { x_nm: p.x_nm + half, y_nm: p.y_nm + half }])
-        }),
-    )
+            g.points.into_iter().flat_map(move |p| extents(p, half))
+        }))
+        .chain(footprint.non_plated_holes.into_iter().flat_map(|hole| extents(hole.center, (hole.diameter_nm + 1) / 2)))
+}
+
+/// Opposite corners of a square enclosing a round opening or stroke cap.
+fn extents(p: Point, half: i64) -> [Point; 2] {
+    [Point { x_nm: p.x_nm - half, y_nm: p.y_nm - half }, Point { x_nm: p.x_nm + half, y_nm: p.y_nm + half }]
 }
 
 #[cfg(test)]
