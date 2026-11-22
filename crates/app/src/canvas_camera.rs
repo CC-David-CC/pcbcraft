@@ -151,6 +151,7 @@ impl Camera {
     pub(crate) fn fork_navigation(&mut self) -> Self {
         self.cancel_zoom();
         self.fit_requested = false;
+        self.fit_opened_content = false;
         self.center_requested = None;
         Self { zoom: self.zoom, offset: self.offset, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() }
     }
@@ -238,6 +239,7 @@ impl Camera {
                 self.cancel_zoom();
                 self.offset += uncovered.center() - bounds.center();
                 self.fit_requested = false;
+                self.fit_opened_content = false;
             }
         }
     }
@@ -261,6 +263,7 @@ impl Camera {
     pub(crate) fn request_center(&mut self, point: Point) {
         self.cancel_zoom();
         self.fit_requested = false;
+        self.fit_opened_content = false;
         self.center_requested = Some(point);
     }
 
@@ -295,6 +298,7 @@ impl Camera {
         let scale = self.unit_step() / GRID_NM as f32;
         self.offset = self.uncovered_center() - vec2(self.sign() * point.x_nm as f32, point.y_nm as f32) * scale;
         self.fit_requested = false;
+        self.fit_opened_content = false;
     }
 
     /// The current zoom factor, where 1 shows one 50 mil drawing unit at its default size.
@@ -354,14 +358,21 @@ impl Camera {
         Point { x_nm: snap(self.sign() * relative.x), y_nm: snap(relative.y) }
     }
 
+    /// Keep an untouched opening view fitted when its host is resized or maximized.
+    /// Navigation and explicit Fit end automatic resize framing for this camera.
+    fn fit_schematic_viewport(&mut self, project: &Project, rect: Rect) {
+        let resized = self.fit_opened_content && self.schematic_rect.is_some_and(|previous| previous.size() != rect.size());
+        if std::mem::take(&mut self.fit_requested) || resized {
+            self.fit(project, rect);
+        }
+        self.schematic_rect = Some(rect);
+    }
+
     /// Apply navigation only when the canvas owns input, following the person's settings.
     /// The zoom anchor (the pointer, or the view center) stays fixed while zooming. When
     /// scrolling pans, Ctrl or ⌘ with the wheel still zooms, and a pinch always zooms.
     pub(crate) fn navigate(&mut self, response: &Response, rect: Rect, project: &Project, enabled: bool, navigation: Navigation) {
-        self.schematic_rect = Some(rect);
-        if std::mem::take(&mut self.fit_requested) {
-            self.fit(project, rect);
-        }
+        self.fit_schematic_viewport(project, rect);
         // After Fit, which resets the camera.
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -516,6 +527,7 @@ impl Camera {
         let middle_drag = response.dragged_by(PointerButton::Middle);
         let right_drag = !middle_drag && navigation.right_drag_pan && response.dragged_by(PointerButton::Secondary);
         if middle_drag || right_drag {
+            self.fit_opened_content = false;
             self.cancel_zoom();
             self.center_requested = None;
         }
@@ -539,6 +551,7 @@ impl Camera {
         {
             let Wheel { zoom, pinch, pan } = response.ctx.input(|input| wheel(&input.events, rect.height(), navigation));
             if pan != Vec2::ZERO || zoom != 0.0 || pinch != 0.0 {
+                self.fit_opened_content = false;
                 self.center_requested = None;
             }
             self.offset += pan;
@@ -570,7 +583,7 @@ impl Camera {
     /// include the paper. Both operations use the available canvas between visible cards.
     fn fit(&mut self, project: &Project, rect: Rect) {
         let opened_content = self.fit_opened_content;
-        *self = Self { uncovered: self.uncovered, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() };
+        *self = Self { fit_opened_content: opened_content, uncovered: self.uncovered, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() };
         let mut bounds = Rect::NOTHING;
         for symbol in project.symbols() {
             let center = self.screen(symbol.position, rect) - rect.center();
@@ -676,11 +689,18 @@ mod tests {
         let mut camera = Camera::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3766.0, 2113.0));
         camera.request_opening_fit();
-        camera.fit(&project, rect);
+        let small = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850.0, 650.0));
+        camera.fit_schematic_viewport(&project, small);
+        let window_zoom = camera.zoom();
+        camera.fit_schematic_viewport(&project, rect);
+        assert!(camera.zoom() > window_zoom);
         let circuit_zoom = camera.zoom();
         assert!(circuit_zoom > 1.0 && circuit_zoom <= CONTENT_FIT_MAX_ZOOM);
+        camera.center_on(Point { x_nm: 0, y_nm: 0 });
+        camera.fit_schematic_viewport(&project, small);
+        assert_eq!(camera.zoom(), circuit_zoom);
         camera.request_fit();
-        camera.fit(&project, rect);
+        camera.fit_schematic_viewport(&project, rect);
         assert!(camera.zoom() < circuit_zoom);
         let [min, max] = project.page().unwrap().corners();
         assert!(rect.contains_rect(Rect::from_two_pos(camera.screen(min, rect), camera.screen(max, rect))));
