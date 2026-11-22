@@ -12,8 +12,8 @@ use crate::schematic_canvas::grid_bounds;
 const MIN_ZOOM: f32 = 0.005;
 /// One manual navigation range for project and definition editors.
 pub(super) const MAX_ZOOM: f32 = 1024.0;
-/// Whole-board automatic framing retains its useful overview scale.
-const BOARD_FIT_MAX_ZOOM: f32 = 8.0;
+/// Fit authored content at a readable scale even when a large canvas contains a single part.
+const CONTENT_FIT_MAX_ZOOM: f32 = 8.0;
 /// Start empty boards at 32 logical points/mm so ordinary copper widths are visible.
 const INITIAL_BOARD_ZOOM: f32 = 4.0;
 /// A wheel notch settles within this interval; live pinch gestures remain immediate.
@@ -399,7 +399,7 @@ impl Camera {
                     bounds.union(Rect::from_pos((self.screen(point, rect) - rect.center()).to_pos2()).expand(theme::SCHEMATIC_FIT_MARGIN))
                 });
             if bounds.is_finite() {
-                self.fit_bounds(bounds, rect, BOARD_FIT_MAX_ZOOM);
+                self.fit_bounds(bounds, rect, CONTENT_FIT_MAX_ZOOM);
             } else {
                 self.zoom = INITIAL_BOARD_ZOOM;
                 self.offset = self.uncovered_center();
@@ -596,7 +596,7 @@ impl Camera {
         if !frame_circuit && let Some([min, max]) = project.page().map(|page| page.corners()) {
             bounds = bounds.union(Rect::from_two_pos(self.screen(min, rect), self.screen(max, rect)).translate(-rect.center().to_vec2()));
         }
-        self.fit_bounds(bounds, rect, if frame_circuit { MAX_ZOOM } else { 1.0 });
+        self.fit_bounds(bounds, rect, if frame_circuit { CONTENT_FIT_MAX_ZOOM } else { 1.0 });
     }
 
     /// Fit resolved document bounds in the unobscured viewport, retaining the grid spacing.
@@ -665,6 +665,26 @@ fn extents(p: Point, half: i64) -> [Point; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opening a populated file frames its circuit at 4K. Explicit Fit still restores
+    /// the complete paper, even immediately after the initial frame.
+    #[test]
+    fn opening_frames_the_circuit_and_fit_restores_the_sheet() {
+        use pcbcraft_engine::persistence::{decode_packed, prepare_opened};
+        let packed = decode_packed(include_bytes!("../../../examples/dual-led.pc")).unwrap();
+        let project = prepare_opened(packed.project).unwrap();
+        let mut camera = Camera::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(3766.0, 2113.0));
+        camera.request_opening_fit();
+        camera.fit(&project, rect);
+        let circuit_zoom = camera.zoom();
+        assert!(circuit_zoom > 1.0 && circuit_zoom <= CONTENT_FIT_MAX_ZOOM);
+        camera.request_fit();
+        camera.fit(&project, rect);
+        assert!(camera.zoom() < circuit_zoom);
+        let [min, max] = project.page().unwrap().corners();
+        assert!(rect.contains_rect(Rect::from_two_pos(camera.screen(min, rect), camera.screen(max, rect))));
+    }
 
     /// Visible targets do not move, while out-of-view and oversized bounds center in the
     /// uncovered region without zooming. Missing or invalid geometry cannot move the view.
