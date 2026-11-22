@@ -347,6 +347,8 @@ pub struct PcbApp {
     message: Option<String>,
     /// Selection inspector visibility belongs to this native host.
     properties_open: bool,
+    /// Wide schematic panel choices parked while a narrow browser window is in use.
+    wide_schematic_panels: Option<(ViewId, [bool; 3])>,
     /// Set once closing the window has been answered for, so the next close request passes.
     close_allowed: bool,
     /// Close, New Project or Open held back until the running file operation finishes.
@@ -465,6 +467,7 @@ impl PcbApp {
             library_sources: native_sources::Sources::restore(storage.and_then(|s| s.get_string(native_sources::STORAGE_KEY))),
             home: true,
             properties_open: true,
+            wide_schematic_panels: None,
             arrangements: arrangements::Arrangements::from_storage(storage.and_then(|storage| storage.get_string(arrangements::STORAGE_KEY))),
             preferences,
             library_preferences: placement_filters::Settings::parse(storage.and_then(|s| s.get_string(placement_filters::STORAGE_KEY))),

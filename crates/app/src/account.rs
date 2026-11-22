@@ -62,7 +62,7 @@ impl AccountStart {
         app.account = Some(self.document);
         app.views.bind_opened_project(&app.session);
         for view in app.views.all_mut() {
-            view.camera.request_fit();
+            view.camera.request_opening_fit();
         }
         app.home = false;
     }

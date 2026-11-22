@@ -65,6 +65,7 @@ pub(crate) struct Camera {
     pub(super) performance_rect: Option<Rect>,
     offset: Vec2,
     fit_requested: bool,
+    fit_opened_content: bool,
     /// A Browser destination waits for its own panel geometry before centering.
     center_requested: Option<Point>,
     /// Usable canvas rectangle relative to its center, clear of floating cards.
@@ -90,6 +91,7 @@ impl Default for Camera {
             performance_rect: None,
             offset: Vec2::ZERO,
             fit_requested: false,
+            fit_opened_content: false,
             center_requested: None,
             uncovered: None,
             snap_nm: grid::SCHEMATIC_SPACING_DEFAULT_NM,
@@ -245,6 +247,13 @@ impl Camera {
         self.cancel_zoom();
         self.center_requested = None;
         self.fit_requested = true;
+        self.fit_opened_content = false;
+    }
+
+    /// Frame the existing circuit on first open. Explicit Fit continues to frame the whole sheet.
+    pub(crate) fn request_opening_fit(&mut self) {
+        self.request_fit();
+        self.fit_opened_content = true;
     }
 
     /// Center a Browser pick once the destination workspace has supplied its panel geometry.
@@ -557,15 +566,12 @@ impl Camera {
         self.offset = self.offset.clamp(-limit, limit);
     }
 
-    /// Center the sheet's paper together with symbol and wire bounds, including free routes and a
-    /// margin for labels, in the part of the canvas left uncovered by all visible floating cards.
-    /// Drawing that lies off the paper stays in view too.
+    /// Frame the existing circuit when opening a document. Explicit Fit and blank sheets
+    /// include the paper. Both operations use the available canvas between visible cards.
     fn fit(&mut self, project: &Project, rect: Rect) {
+        let opened_content = self.fit_opened_content;
         *self = Self { uncovered: self.uncovered, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() };
         let mut bounds = Rect::NOTHING;
-        if let Some([min, max]) = project.page().map(|page| page.corners()) {
-            bounds = Rect::from_two_pos(self.screen(min, rect), self.screen(max, rect)).translate(-rect.center().to_vec2());
-        }
         for symbol in project.symbols() {
             let center = self.screen(symbol.position, rect) - rect.center();
             let extent = grid_bounds(symbol.unit_definition(), symbol.turns(), symbol.is_mirrored());
@@ -586,7 +592,11 @@ impl Camera {
         ) {
             bounds = bounds.union(Rect::from_pos((self.screen(point, rect) - rect.center()).to_pos2()).expand(theme::SCHEMATIC_FIT_MARGIN));
         }
-        self.fit_bounds(bounds, rect, 1.0);
+        let frame_circuit = opened_content && bounds.is_finite();
+        if !frame_circuit && let Some([min, max]) = project.page().map(|page| page.corners()) {
+            bounds = bounds.union(Rect::from_two_pos(self.screen(min, rect), self.screen(max, rect)).translate(-rect.center().to_vec2()));
+        }
+        self.fit_bounds(bounds, rect, if frame_circuit { MAX_ZOOM } else { 1.0 });
     }
 
     /// Fit resolved document bounds in the unobscured viewport, retaining the grid spacing.
