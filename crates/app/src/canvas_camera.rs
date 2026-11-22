@@ -583,7 +583,8 @@ impl Camera {
     /// include the paper. Both operations use the available canvas between visible cards.
     fn fit(&mut self, project: &Project, rect: Rect) {
         let opened_content = self.fit_opened_content;
-        *self = Self { fit_opened_content: opened_content, uncovered: self.uncovered, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() };
+        *self =
+            Self { fit_opened_content: opened_content, uncovered: self.uncovered, snap_nm: self.snap_nm, mirrored: self.mirrored, ..Self::default() };
         let mut bounds = Rect::NOTHING;
         for symbol in project.symbols() {
             let center = self.screen(symbol.position, rect) - rect.center();
