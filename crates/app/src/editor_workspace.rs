@@ -724,6 +724,11 @@ impl EditorViews {
             }
             id
         };
+        // The new tab can inherit navigation through a fork, which intentionally
+        // drops pending Fit requests. Frame the board on its first browser paint.
+        if crate::IN_BROWSER && existing.is_none() && matches!(target, DocumentTarget::Board(_)) {
+            self.view_mut(id)?.camera.request_fit();
+        }
         if let Some(host) = self.hosts.get_mut(&owner) {
             host.layout.activate(id);
             if let Some(collapsed) = &mut host.collapsed {
