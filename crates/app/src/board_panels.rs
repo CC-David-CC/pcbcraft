@@ -120,6 +120,9 @@ impl PcbApp {
         let mut reference_pick = None;
         let mut net_rules = false;
         let mut via_net_pick = None;
+        // Keep both collapsed headings in view. An expanded phone inspector needs enough
+        // width for coordinate fields and long values, just like the schematic inspector.
+        let wide_properties = crate::IN_BROWSER && !state.properties_collapsed && area.width() < workspace::panels::COMPACT_HOST_WIDTH;
         let (properties, collapse) = self.views.active.panels[crate::workspace_panels::PROPERTIES].show(
             ui,
             host.with("properties"),
@@ -131,7 +134,7 @@ impl PcbApp {
                 follow(slots[PROPERTIES], [on_side(&self.views.active.panels, LAYERS, side, layers)], compact)
             },
             state.properties_collapsed,
-            workspace::panels::card_width(area, false),
+            workspace::panels::card_width(area, wide_properties),
             |ui| {
                 if let Some(footprint) = state.reference.selected.as_ref().and_then(|id| target.footprint(id))
                     && let Some(input) = input
