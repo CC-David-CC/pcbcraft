@@ -101,10 +101,10 @@ impl Default for Camera {
 }
 
 impl Camera {
-    /// Fresh PCB navigation uses a closer physical scale than the schematic. Restored camera
-    /// state and deliberate navigation keep their own scale; this is not a minimum zoom.
+    /// Frame existing copper on a fresh browser view. An empty board starts at the closer
+    /// editing scale. Restored camera state and deliberate navigation keep their own scale.
     pub(super) fn board() -> Self {
-        Self { zoom: INITIAL_BOARD_ZOOM, snap_nm: grid::BOARD_SPACING_DEFAULT_NM, ..Self::default() }
+        Self { zoom: INITIAL_BOARD_ZOOM, snap_nm: grid::BOARD_SPACING_DEFAULT_NM, fit_requested: crate::IN_BROWSER, ..Self::default() }
     }
 
     /// Last painted schematic bounds, for prioritizing hovered-object shortcuts before layout.

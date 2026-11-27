@@ -984,26 +984,40 @@ impl PcbApp {
         }
     }
 
-    /// Start narrow browser schematics with room to place parts. The normal View toggles
-    /// still work. Widening the window or changing views restores the wider panel choices.
-    fn adapt_schematic_panels(&mut self, width: f32) {
-        let view = self.views.active.id();
-        let compact = crate::IN_BROWSER && width < 600.0 && !self.views.active.auxiliary() && self.views.active.workspace == Workspace::Schematic;
-        if self.wide_schematic_panels.as_ref().map(|(id, _)| *id) == compact.then_some(view) {
+    /// Give narrow browser views room for the canvas. The View toggles and collapsed
+    /// board cards remain usable. Restore wide panel preferences when leaving that view.
+    fn adapt_project_panels(&mut self, width: f32) {
+        let view = (self.views.active.id(), self.views.active.workspace);
+        let compact = crate::IN_BROWSER && width < 600.0 && !self.views.active.auxiliary();
+        if self.wide_project_panels.as_ref().map(|(key, _)| *key) == compact.then_some(view) {
             return;
         }
-        if let Some((previous_view, [browser, properties, filters])) = self.wide_schematic_panels.take() {
+        if let Some(((previous_id, previous_workspace), [browser, properties, filters, layers_collapsed, board_properties_collapsed])) =
+            self.wide_project_panels.take()
+        {
             self.browser.open = browser;
             self.properties_open = properties;
-            if let Some(previous) = self.views.view_mut(previous_view) {
+            if let Some(previous) = self.views.view_mut(previous_id) {
                 previous.filters_open = filters;
+                if previous_workspace == Workspace::Board {
+                    previous.board.layers_collapsed = layers_collapsed;
+                    previous.board.properties_collapsed = board_properties_collapsed;
+                }
             }
         }
         if compact {
-            self.wide_schematic_panels = Some((view, [self.browser.open, self.properties_open, self.views.active.filters_open]));
+            let active = &mut self.views.active;
+            self.wide_project_panels = Some((
+                view,
+                [self.browser.open, self.properties_open, active.filters_open, active.board.layers_collapsed, active.board.properties_collapsed],
+            ));
             self.browser.open = false;
             self.properties_open = false;
-            self.views.active.filters_open = false;
+            active.filters_open = false;
+            if view.1 == Workspace::Board {
+                active.board.layers_collapsed = true;
+                active.board.properties_collapsed = true;
+            }
         }
     }
 
@@ -1013,7 +1027,7 @@ impl PcbApp {
     /// Mixed layouts confine project panels to the focused project pane; each definition pane
     /// owns its Browser and Properties inside its own rectangle.
     pub(super) fn editor_workspace(&mut self, ui: &mut Ui, workspace: Rect) {
-        self.adapt_schematic_panels(workspace.width());
+        self.adapt_project_panels(workspace.width());
         let has_library = self
             .views
             .hosts
