@@ -130,6 +130,7 @@ impl PcbApp {
         let home = std::cell::Cell::new(false);
         let mut picked = crate::Utilities::default();
         let assistant = self.assistant_toolbar();
+        let account_workspace = self.account.is_some();
         shell::app_bar(
             ui,
             Some(("Parts Library", false)),
@@ -146,7 +147,7 @@ impl PcbApp {
                 });
             },
             |_| {},
-            |ui, width| picked = crate::utilities(ui, width, assistant),
+            |ui, width| picked = crate::utilities(ui, width, assistant, account_workspace),
         );
         if home.get() {
             self.show_home();

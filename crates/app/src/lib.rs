@@ -149,7 +149,7 @@ const IN_BROWSER: bool = cfg!(target_arch = "wasm32");
 
 /// The Help rows, in SolidCraft's order. Returns the row picked this frame.
 /// Connect AI assistants is desktop only: the browser can't host a local connection.
-fn help_menu(ui: &mut Ui) -> Option<Help> {
+fn help_menu(ui: &mut Ui, account_workspace: bool) -> Option<Help> {
     let mut pick = None;
     if MenuItem::new("About PCBCraft").icon(MenuIcon::Help).show(ui) {
         pick = Some(Help::About);
@@ -157,7 +157,7 @@ fn help_menu(ui: &mut Ui) -> Option<Help> {
     if MenuItem::new("Keyboard Shortcuts").icon(MenuIcon::Keyboard).show(ui) {
         pick = Some(Help::Shortcuts);
     }
-    if MenuItem::new("Report an Issue…").icon(MenuIcon::Bug).show(ui) {
+    if !account_workspace && MenuItem::new("Report an Issue…").icon(MenuIcon::Bug).show(ui) {
         pick = Some(Help::Report);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -184,17 +184,19 @@ struct Utilities {
 /// [`COMPACT_APP_BAR`] (narrower bars leave its rows to the Home page), Preferences, then the
 /// Assistant when `assistant` carries its open and ready state. Report a bug opens the issue
 /// form directly.
-fn utilities(ui: &mut Ui, width: f32, assistant: Option<(bool, bool)>) -> Utilities {
+fn utilities(ui: &mut Ui, width: f32, assistant: Option<(bool, bool)>, account_workspace: bool) -> Utilities {
     let mut picked = Utilities::default();
     if width >= 950.0 {
         ui.label(dim(format!("v{VERSION}")));
-        ui.add_space(Tokens::get().space_8);
-        if menu::labeled_action(ui, MenuIcon::Bug, "Report a bug").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
+        if !account_workspace {
+            ui.add_space(Tokens::get().space_8);
+            if menu::labeled_action(ui, MenuIcon::Bug, "Report a bug").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
+            }
         }
     }
     if width >= COMPACT_APP_BAR {
-        picked.help = menu::help(ui, help_menu).flatten();
+        picked.help = menu::help(ui, |ui| help_menu(ui, account_workspace)).flatten();
     }
     let shortcut = ui.ctx().format_shortcut(&COMMAND_COMMA);
     picked.preferences = menu::quick_action(ui, MenuIcon::Settings, "Preferences", &shortcut, true).clicked();
@@ -932,7 +934,11 @@ impl PcbApp {
         match pick {
             Help::About => self.dialog = Dialog::About,
             Help::Shortcuts => self.dialog = Dialog::Preferences(preferences::PreferencesWindow::at_shortcuts(self.preferences)),
-            Help::Report => ctx.open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL)),
+            Help::Report => {
+                if self.account.is_none() {
+                    ctx.open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Help::Connect => self.dialog = Dialog::LocalMcp { error: None, copied: false },
         }
@@ -969,6 +975,7 @@ impl PcbApp {
         let mut picked = Utilities::default();
         let mut home = false;
         let assistant = self.assistant_toolbar();
+        let account_workspace = self.account.is_some();
         shell::app_bar(
             ui,
             title,
@@ -995,7 +1002,7 @@ impl PcbApp {
                 }
             },
             |_| {},
-            |ui, width| picked = utilities(ui, width, assistant),
+            |ui, width| picked = utilities(ui, width, assistant, account_workspace),
         );
         self.apply_utilities(ui.ctx(), picked);
         if home {
@@ -2503,7 +2510,9 @@ impl PcbApp {
                     ui.label(dim("MIT OR Apache-2.0. Third-party notices are in ATTRIBUTION.md."));
                     workspace::ribbon_licenses(ui);
                     pcbcraft_chrome::fonts::licenses(ui);
-                    ui.hyperlink_to("Report a bug", BUG_REPORT_URL);
+                    if self.account.is_none() {
+                        ui.hyperlink_to("Report a bug", BUG_REPORT_URL);
+                    }
                     close = pcbcraft_chrome::controls::button(ui, "Close").clicked();
                 });
                 if !(closing || close) {

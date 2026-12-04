@@ -659,6 +659,7 @@ impl PcbApp {
         let intents = std::cell::RefCell::new(Vec::new());
         let mut picked = crate::Utilities::default();
         let assistant = self.assistant_toolbar();
+        let account_workspace = self.account.is_some();
         shell::app_bar(
             ui,
             title.as_ref().map(|(name, dirty)| (name.as_str(), *dirty)),
@@ -738,7 +739,7 @@ impl PcbApp {
                     });
                 }
             },
-            |ui, width| picked = crate::utilities(ui, width, assistant),
+            |ui, width| picked = crate::utilities(ui, width, assistant, account_workspace),
         );
         self.apply_utilities(&ctx, picked);
         // Like the project workspaces, Assistant focus withholds editing keys but not Preferences.

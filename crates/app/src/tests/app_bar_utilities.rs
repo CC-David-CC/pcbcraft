@@ -79,3 +79,18 @@ fn library_workspace_utilities_open_the_assistant_preferences_and_help() {
         choose_workspace(&mut h, "Schematic");
     }
 }
+
+#[test]
+fn account_workspace_keeps_local_help_and_about_without_the_external_report_action() {
+    let mut h = harness();
+    account::AccountStart::open(None, None, false).unwrap().install(h.state_mut());
+    h.set_size(egui::vec2(1100.0, 800.0));
+    h.run();
+    assert!(h.query_by_label("Report a bug").is_none());
+    click(&mut h, "Help");
+    h.get_by_label("Keyboard Shortcuts");
+    assert!(h.query_by_label("Report an Issue…").is_none());
+    click(&mut h, "About PCBCraft");
+    h.get_by_label("About PCBCraft");
+    assert!(h.query_by_label("Report a bug").is_none());
+}
