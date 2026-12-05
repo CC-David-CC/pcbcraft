@@ -8,15 +8,39 @@
   <meta name="theme-color" content="#272b34">
   <link data-trunk rel="rust" data-bin="pcbcraft-web" data-wasm-opt="z" data-weak-refs />
   <link data-trunk rel="copy-dir" href="../../crates/chrome/assets/ribbon" data-target-path="ribbon-notices" />
+  <link data-trunk rel="copy-dir" href="generated-assembly" />
+  <script type="module" src="./generated-assembly/preview.mjs"></script>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #272b34; }
     #pcbcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #pcbcraft_assembly_open { position: absolute; right: 18px; bottom: 28px; }
+    #pcbcraft_assembly, #pcbcraft_assembly_open { background: #242c35; color: #dee2e8; font: 14px system-ui, sans-serif;
+      border: 1px solid #647284; border-radius: 5px; padding: 8px; }
+    #pcbcraft_assembly { width: min(900px, 90vw); }
+    #pcbcraft_assembly::backdrop { background: #0c141bd9; }
+    #pcbcraft_assembly h2 { margin: 0 0 8px; font-size: 17px; }
+    #pcbcraft_assembly_controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #pcbcraft_assembly a { color: #a7d8ff; }
+    #pcbcraft_assembly_view { height: min(55vh, 600px); background: #111a20; }
+    #pcbcraft_assembly_view canvas { display:block; width: 100%; height:100%; touch-action:none; }
     #pcbcraft_loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
       color: #dee2e8; font: 14px system-ui, sans-serif; background: #272b34; z-index: 10; }
   </style>
 </head>
 <body>
   <canvas id="pcbcraft_canvas"></canvas>
+  <button type="button" id="pcbcraft_assembly_open">View PCB assembly</button>
+  <dialog id="pcbcraft_assembly" aria-labelledby="pcbcraft_assembly_title">
+    <h2 id="pcbcraft_assembly_title">PCB assembly</h2>
+    <div id="pcbcraft_assembly_view"></div>
+    <p id="pcbcraft_assembly_status" role="status"></p>
+    <div id="pcbcraft_assembly_controls">
+      <a id="pcbcraft_assembly_source" rel="noreferrer" target="_blank">Get CodePawl pin-header GLB</a>
+      <label>Load connector model <input type="file" accept=".glb" id="pcbcraft_assembly_model"></label>
+      <button id="pcbcraft_assembly_save" type="button" disabled>Save GLB</button>
+      <form method="dialog"><button>Close</button></form>
+    </div>
+  </dialog>
   <div id="pcbcraft_loading" role="status">Loading PCBCraft&hellip;</div>
 </body>
 </html>

@@ -1,0 +1,11 @@
+{
+  "name": "pcbcraft-assembly-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild preview.mjs --bundle --format=esm --target=es2022 --minify --legal-comments=eof --outfile=../generated-assembly/preview.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {"three": "0.187.0"},
+  "devDependencies": {"esbuild": "0.28.2"}
+}

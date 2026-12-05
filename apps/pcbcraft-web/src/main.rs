@@ -6,28 +6,49 @@
 mod account;
 #[cfg(target_arch = "wasm32")]
 mod account_port;
+#[cfg(target_arch = "wasm32")]
+mod assembly;
 
 /// The account view suspends input during a reviewed close and publishes state only after
 /// committed frame edits. Standalone editor preferences never cross the account boundary.
 #[cfg(target_arch = "wasm32")]
 struct AccountEditor {
     app: pcbcraft_app::PcbApp,
-    account: account::AccountView,
+    account: Option<account::AccountView>,
+    port: Option<account_port::AccountPort>,
+    assembly: Option<assembly::AssemblyBridge>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl eframe::App for AccountEditor {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-        self.account.poll(&mut self.app);
-        if !self.account.suspended() {
-            self.app.frame(ui);
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(account) = &mut self.account {
+            account.poll(&mut self.app);
         }
-        if let Err(e) = self.account.publish_state(&self.app) {
+        if self.account.as_ref().is_none_or(|account| !account.suspended()) {
+            if self.account.is_some() {
+                self.app.frame(ui);
+            } else {
+                eframe::App::ui(&mut self.app, ui, frame);
+            }
+            if let Some(assembly) = &self.assembly {
+                assembly.poll(&mut self.app, self.port.as_ref());
+            }
+        }
+        if let Some(account) = &mut self.account
+            && let Err(e) = account.publish_state(&self.app)
+        {
             self.app.account_error(e);
         }
     }
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.account.is_none() {
+            eframe::App::save(&mut self.app, storage);
+        }
+    }
+
     fn persist_egui_memory(&self) -> bool {
-        false
+        self.account.is_none() && eframe::App::persist_egui_memory(&self.app)
     }
 }
 
@@ -85,14 +106,15 @@ fn main() {
                 canvas,
                 eframe::WebOptions::default(),
                 Box::new(move |cc| {
-                    if let (Some(port), Some((start, _))) = (app_port, launch) {
+                    let assembly = assembly::AssemblyBridge::new(cc.egui_ctx.clone());
+                    let (app, account) = if let (Some(port), Some((start, _))) = (app_port.as_ref(), launch) {
                         cc.egui_ctx.memory_mut(|memory| *memory = Default::default());
                         port.wake_on(cc.egui_ctx.clone());
-                        let editor = AccountEditor { app: pcbcraft_app::PcbApp::new_account(cc, start), account: account::AccountView::new(port) };
-                        Ok(Box::new(editor))
+                        (pcbcraft_app::PcbApp::new_account(cc, start), Some(account::AccountView::new(port.clone())))
                     } else {
-                        Ok(Box::new(pcbcraft_app::PcbApp::new(cc)))
-                    }
+                        (pcbcraft_app::PcbApp::new(cc), None)
+                    };
+                    Ok(Box::new(AccountEditor { app, account, port: app_port, assembly }))
                 }),
             )
             .await;
