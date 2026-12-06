@@ -2,7 +2,7 @@ import {
   AmbientLight, Box3, Color, DirectionalLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import {buildAssembly, connector, exportAssembly, readConnector} from './model.mjs';
+import {buildAssembly, connector, exportAssembly, readBoardModels, readConnector} from './model.mjs';
 
 const dialog = document.querySelector('#pcbcraft_assembly');
 const viewport = document.querySelector('#pcbcraft_assembly_view');
@@ -19,7 +19,9 @@ save.textContent = hosted ? 'Save GLB in Files' : 'Download GLB';
 
 let generation = 0;
 let renderer, controls, observer;
-let header, assembly, snapshot;
+let header, assembly, snapshot, modelRead;
+let catalogModels = new Map();
+let unavailable = false;
 const scene = new Scene();
 scene.background = new Color('#111a20');
 scene.add(new AmbientLight(0xffffff, 1.5));
@@ -50,19 +52,25 @@ function release(root) {
   for (const image of images) image.close();
 }
 
+function releaseAssembly() {
+  if (!assembly) return;
+  // Placements borrow geometry and materials from the loaded model scenes.
+  for (const part of assembly.root.children) {
+    if (part.userData.source) part.clear();
+  }
+  release(assembly.root);
+  assembly = null;
+}
+
 function reset() {
   generation++;
+  modelRead?.abort();
+  modelRead = null;
   observer?.disconnect();
   controls?.dispose();
-  if (assembly) assembly.root.removeFromParent();
-  if (assembly) {
-    // Header meshes borrow the separately owned, reusable source resources.
-    for (const part of assembly.root.children) {
-      if (part.userData.source) part.clear();
-    }
-    release(assembly.root);
-  }
-  assembly = null;
+  releaseAssembly();
+  for (const model of catalogModels.values()) release(model.scene);
+  catalogModels.clear();
   renderer?.dispose();
   renderer?.forceContextLoss();
   renderer = controls = observer = null;
@@ -89,14 +97,10 @@ async function readSnapshot(ticket) {
 }
 
 function show(board) {
-  if (assembly) {
-    for (const part of assembly.root.children) {
-      if (part.userData.source) part.clear();
-    }
-    release(assembly.root);
-    assembly = null;
-  }
-  assembly = buildAssembly(board, header);
+  releaseAssembly();
+  const models = new Map(catalogModels);
+  if (header) models.set('header-1x02-254', header);
+  assembly = buildAssembly(board, models);
   scene.add(assembly.root);
   const box = new Box3().setFromObject(assembly.root);
   const center = box.getCenter(new Vector3());
@@ -107,6 +111,7 @@ function show(board) {
   const conditions = [
     assembly.pcb.userData.approximateOutline && 'Estimated outline. Add Board Outline to export.',
     assembly.root.userData.approximateThickness && 'Nominal thickness 1.6 mm.',
+    unavailable && 'Some KiCad models could not be loaded.',
     assembly.resolved.length && 'Verified models: ' + assembly.resolved.join(', ') + '.',
     assembly.approximate.length && 'Orange approximate bodies: ' + assembly.approximate.join(', ') + '.',
   ];
@@ -120,6 +125,8 @@ launch.addEventListener('click', async () => {
   const ticket = ++generation;
   status.textContent = 'Reading the current board…';
   save.disabled = true;
+  modelInput.disabled = true;
+  unavailable = false;
   try {
     snapshot = await readSnapshot(ticket);
     if (ticket !== generation || !dialog.open) return;
@@ -137,9 +144,27 @@ launch.addEventListener('click', async () => {
       render();
     });
     observer.observe(viewport);
+    if (hosted) {
+      status.textContent = 'Loading verified KiCad models…';
+      modelRead = new AbortController();
+      try {
+        const result = await readBoardModels(snapshot, modelRead.signal);
+        if (ticket !== generation || !dialog.open) {
+          for (const model of result.models.values()) release(model.scene);
+          return;
+        }
+        catalogModels = result.models;
+        unavailable = result.unavailable;
+      } catch (_) {
+        if (ticket !== generation || !dialog.open) return;
+        unavailable = true;
+      }
+    }
     show(snapshot);
   } catch (error) {
     if (ticket === generation && dialog.open) status.textContent = error.message;
+  } finally {
+    if (ticket === generation) modelInput.disabled = false;
   }
 });
 
@@ -151,12 +176,12 @@ modelInput.addEventListener('change', async () => {
   try {
     if (file.size > 100_000) throw Error('The documented connector model is under 100 kB.');
     const next = await readConnector(await file.arrayBuffer());
-    if (ticket !== generation || !dialog.open) { release(next); return; }
+    if (ticket !== generation || !dialog.open) { release(next.scene); return; }
     if (header) {
       // Existing visible placements are released by show() before the old source is freed.
       const previous = header;
       header = next;
-      try { show(snapshot); } finally { release(previous); }
+      try { show(snapshot); } finally { release(previous.scene); }
     } else {
       header = next;
       show(snapshot);

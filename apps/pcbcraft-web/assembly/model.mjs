@@ -2,6 +2,7 @@ import {
   BoxGeometry, ExtrudeGeometry, Group, Mesh, MeshStandardMaterial, Path, Shape, Vector2, Vector3,
 } from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 
 export const connector = Object.freeze({
@@ -11,16 +12,70 @@ export const connector = Object.freeze({
   license: 'CC-BY-SA-4.0',
   authors: 'KiCad Librarians and contributors',
 });
+const headerSpecs = new Map([
+  ['header-1x02-254', {count:2, rotation:Math.PI / 2,
+    sha256:'0ef88ad2a69603f670698ebcbf70fdf19e5ced3c47ed4a4beaa47b3253ddd521'}],
+  ['header-1x03-254', {count:3, rotation:0,
+    sha256:'2f5d701a2e48510033be454ebd048d4030bed1938d4bc606f6cfcd7a0794bc51'}],
+  ['header-1x04-254', {count:4, rotation:0,
+    sha256:'9ca909a1689d53d5b100ab164357b9696654dd103cdfbc072b9b3a6512e024b9'}],
+]);
+const libraryRoot = '/assets/model-library/';
 const nm = 1e-9;
 const origin = p => new Vector2(p.x_nm * nm, p.y_nm * nm);
 const same = (a, b) => a.x_nm === b.x_nm && a.y_nm === b.y_nm;
 
-export async function readConnector(bytes) {
+async function readModel(bytes, sha256) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hash = Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
-  if (hash !== connector.sha256) throw Error('Choose the documented CodePawl pin-header engine GLB.');
-  const model = await new GLTFLoader().parseAsync(bytes, '');
+  if (hash !== sha256) throw Error('Model checksum did not match the verified asset.');
+  const model = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(bytes, '');
   return model.scene;
+}
+
+export async function readConnector(bytes) {
+  try {
+    return {scene:await readModel(bytes, connector.sha256), source:connector};
+  } catch (error) {
+    throw Error('Choose the documented CodePawl pin-header engine GLB.', {cause:error});
+  }
+}
+
+export async function readBoardModels(snapshot, signal) {
+  const needed = new Map();
+  for (const component of snapshot.components) {
+    const spec = headerSpecs.get(component.definition);
+    if (spec && !needed.has(component.definition) && verifiedHeader(component, placeComponent(component, 0), spec)) {
+      needed.set(component.definition, spec);
+    }
+  }
+  if (!needed.size) return {models:new Map(), unavailable:false};
+
+  const manifest = await fetch(libraryRoot + 'kicad-3d-glb.json', {signal});
+  if (!manifest.ok) throw Error('The KiCad library is unavailable.');
+  const catalog = await manifest.json();
+  if (catalog.schema !== 'webos-glb-catalog/1' || catalog.revision !== connector.revision ||
+      catalog.tier !== 'web' || !Array.isArray(catalog.assets)) throw Error('The KiCad library needs a verified revision.');
+
+  const results = await Promise.allSettled([...needed].map(async ([definition, spec]) => {
+    const category = 'Connector_PinHeader_2.54mm';
+    const id = category + '__PinHeader_1x0' + spec.count + '_P2.54mm_Vertical';
+    const path = 'electronics/kicad/' + category + '/' + id + '/' + id + '.glb';
+    const upstreamPath = 'objects/' + id + '/' + id + '.glb';
+    const entry = catalog.assets.find(item => item.id === id && item.path === path && item.sha256 === spec.sha256);
+    if (!entry || entry.upstreamPath !== upstreamPath) throw Error('No verified model for ' + definition + '.');
+    const response = await fetch(libraryRoot + catalog.revision + '/' + path, {signal});
+    if (!response.ok) throw Error('Could not download the model for ' + definition + '.');
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== entry.bytes) throw Error('Model length did not match the catalog.');
+    const model = await readModel(bytes, spec.sha256);
+    return [definition, {scene:model, source:{
+      id, path:upstreamPath, revision:catalog.revision, sha256:spec.sha256,
+      license:connector.license, authors:connector.authors,
+    }}];
+  }));
+  const models = new Map(results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []));
+  return {models, unavailable:models.size !== needed.size};
 }
 
 function stitchOutlines(drawings) {
@@ -86,15 +141,28 @@ function substrate(drawings, components, thickness) {
   return mesh;
 }
 
-function verifiedHeader(component, placement) {
-  if (component.definition !== 'header-1x02-254' || component.pads.length !== 2) return false;
-  const padMatches = (number, localX) => {
-    const pad = component.pads.find(candidate => candidate.number === number);
-    if (!pad || pad.drill_nm !== 1_000_000 || pad.size_nm.some(size => size !== 1_700_000)) return false;
-    const point = placement.localToWorld(new Vector3(localX, 0, 0));
-    return Math.hypot(point.x - pad.point.x_nm * nm, point.z - pad.point.y_nm * nm) < 1e-8;
-  };
-  return padMatches('1', -.00127) && padMatches('2', .00127);
+function placeComponent(component, thickness) {
+  const placement = new Group();
+  placement.name = component.reference;
+  placement.userData = {side:component.bottom ? 'back' : 'front', package:component.definition};
+  placement.position.set(component.position.x_nm * nm, component.bottom ? 0 : thickness, component.position.y_nm * nm);
+  placement.rotation.y = component.rotation * Math.PI / 180;
+  if (component.bottom) placement.rotateZ(Math.PI);
+  return placement;
+}
+
+function verifiedHeader(component, placement, spec) {
+  if (component.pads.length !== spec.count) return false;
+  for (let i = 0; i < spec.count; i++) {
+    const pad = component.pads.find(candidate => candidate.number === String(i + 1));
+    if (!pad || pad.drill_nm !== 1_000_000 ||
+        pad.size_nm[0] !== 1_700_000 || pad.size_nm[1] !== 1_700_000) return false;
+    const offset = (i - (spec.count - 1) / 2) * .00254;
+    const point = placement.localToWorld(new Vector3(
+      Math.sin(spec.rotation) * offset, 0, Math.cos(spec.rotation) * offset));
+    if (Math.hypot(point.x - pad.point.x_nm * nm, point.z - pad.point.y_nm * nm) >= 1e-8) return false;
+  }
+  return true;
 }
 
 function approximateBody(component, placement, material) {
@@ -113,7 +181,7 @@ function approximateBody(component, placement, material) {
   return mesh;
 }
 
-export function buildAssembly(snapshot, header) {
+export function buildAssembly(snapshot, models = new Map()) {
   if (snapshot?.version !== 1) throw Error('Unsupported PCBCraft board snapshot.');
   const fallbackThickness = !(snapshot.thickness_nm > 0);
   const thickness = fallbackThickness ? .0016 : snapshot.thickness_nm * nm;
@@ -130,15 +198,12 @@ export function buildAssembly(snapshot, header) {
   const resolved = [];
   const fallback = new MeshStandardMaterial({color: '#c97b40', roughness: .82});
   for (const component of snapshot.components) {
-    const placement = new Group();
-    placement.name = component.reference;
-    placement.userData = {side: component.bottom ? 'back' : 'front', package: component.definition};
-    placement.position.set(component.position.x_nm * nm, component.bottom ? 0 : thickness, component.position.y_nm * nm);
-    placement.rotation.y = component.rotation * Math.PI / 180;
-    if (component.bottom) placement.rotateZ(Math.PI);
-    if (header && verifiedHeader(component, placement)) {
-      const model = header.clone(true);
-      model.rotation.y = Math.PI / 2;
+    const placement = placeComponent(component, thickness);
+    const loaded = models.get(component.definition);
+    const spec = headerSpecs.get(component.definition);
+    if (loaded && spec && verifiedHeader(component, placement, spec)) {
+      const model = loaded.scene.clone(true);
+      model.rotation.y = spec.rotation;
       model.position.y = -.003;
       placement.add(model);
       const target = new Group();
@@ -146,7 +211,8 @@ export function buildAssembly(snapshot, header) {
       target.position.set(0, .00854, 0);
       target.userData = {matingDirectionLocal: [0, 1, 0]};
       placement.add(target);
-      placement.userData.source = connector.path;
+      placement.userData.source = loaded.source.path;
+      if (!root.userData.sources.includes(loaded.source)) root.userData.sources.push(loaded.source);
       resolved.push(component.reference);
     } else {
       placement.add(approximateBody(component, placement, fallback));
@@ -155,7 +221,6 @@ export function buildAssembly(snapshot, header) {
     }
     root.add(placement);
   }
-  if (resolved.length) root.userData.sources.push(connector);
   return {root, pcb, thickness, approximate, resolved};
 }
 
